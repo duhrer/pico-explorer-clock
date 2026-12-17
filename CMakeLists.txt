@@ -1,22 +1,33 @@
-cmake_minimum_required(VERSION 3.12)
+cmake_minimum_required(VERSION 3.13)
 
-set(NAME pico-explorer-clock)
-
-include(pico_sdk_import.cmake)
-include(pimoroni_pico_import.cmake)
-
-# Gooey boilerplate
-project(${NAME} C CXX ASM)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
-# Initialize the SDK
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+
+add_subdirectory(lib/pico-ds3231/lib ds3231)
+
 pico_sdk_init()
 
-# Add your source files
+set(NAME pico-explorer-clock)
+
+project(${NAME} C CXX ASM)
+
+# set(PICO_PLATFORM rp2350)
+# set(PICO_BOARD pico2_w)
+
+set(PICO_PLATFORM rp2040)
+set(PICO_BOARD pico)
+
 add_executable(${NAME}
     src/main.cpp
 )
+
+pico_set_program_name(${PROJECT_NAME} ${PROJECT_NAME})
+pico_set_program_version(${PROJECT_NAME} "0.1")
+
+set(PIMORONI_PICO_PATH /home/duhrer/Source/third-party/pimoroni-pico)
+include(pimoroni_pico_import.cmake)
 
 # Include required libraries
 include(common/pimoroni_i2c)
@@ -24,15 +35,17 @@ include(common/pimoroni_bus)
 include(libraries/pico_explorer/pico_explorer)
 include(drivers/button/button)
 
-# Link required libraries
 target_link_libraries(
-    ${NAME}
+    ${PROJECT_NAME}
     pico_stdlib
+    hardware_i2c
+    pico-ds3231
+
     pico_explorer
     pico_graphics
     st7789
     button
-    pico_time
+    pico_bootsel_via_double_reset
 )
 
 # create map/bin/hex file etc.

@@ -1,6 +1,16 @@
+#include <stdio.h>
+#include "pico/stdlib.h"
+#include "hardware/i2c.h"
+
+// required to avoid linker errors because of "name mangling" in c++
+extern "C" {
+#include "ds3231.h"
+}
+
 #include <math.h>
 #include <string.h>
 #include <time.h>
+
 
 #include "pico_explorer.hpp"
 #include "drivers/st7789/st7789.hpp"
@@ -46,13 +56,10 @@ Button button_b(PicoExplorer::B);
 Button button_x(PicoExplorer::X);
 Button button_y(PicoExplorer::Y);
 
-int seconds = (12 * 60 * 60);
 bool twelve_hour_time = false;
 
-bool updateClock(struct repeating_timer *t) {
-    seconds = (seconds + 1) % SECONDS_IN_DAY;
-    return true;
-}
+struct ds3231_rtc rtc;
+ds3231_datetime_t dt;
 
 void drawFromCentre(int angle, int length) {
     float radians = angle * PI / 180;
@@ -84,25 +91,25 @@ bool drawClock(struct repeating_timer *t) {
 
     // Draw the hands
     graphics.set_pen(WHITE);
-    int hour = std::floor(seconds / SECONDS_IN_HOUR);
-    if (twelve_hour_time) {
-        hour = hour == 0 ? 12 : (hour % 12);
-    }
+
+    int hour = twelve_hour_time ? dt.hour % 12 : dt.hour;
     int hourAngle = (90 + ((hour % 12) * 30)) % 360;
     drawFromCentre(hourAngle, HOUR_HAND_LENGTH);
 
-    int minute = std::floor((seconds % SECONDS_IN_HOUR)/60);
+    int minute = dt.minutes;
     int minuteAngle = (90 + (minute * 6)) % 360;
     drawFromCentre(minuteAngle, MINUTE_HAND_LENGTH);
 
     graphics.set_pen(RED);
-    int secondAngle = (90 + (seconds * 6)) % 360;
+
+    int seconds = dt.seconds;
+    int secondAngle = (90 + (seconds * 6));
     drawFromCentre(secondAngle, SECOND_HAND_LENGTH);
 
     // Draw time (two digits per)
     graphics.set_font("bitmap8");
     char time_string [8];
-    sprintf(time_string, "%02d:%02d:%02d", hour, minute, seconds % 60);
+    sprintf(time_string, "%02d:%02d:%02d", hour, minute, seconds);
     int text_width = graphics.measure_text(time_string, 4, 1, true);
 
     int text_x = CX - round(text_width / 2);
@@ -132,20 +139,30 @@ bool checkButtons(struct repeating_timer *t) {
     bool button_a_state = button_a.read();
     bool button_b_state = button_b.read();
 
-    if(button_y_state && !button_x_state) {
-        seconds = (seconds - 60 + SECONDS_IN_DAY) % SECONDS_IN_DAY;
-    }
+    bool time_needs_updating = false;
 
-    if(button_a_state && !button_b_state) {
-        seconds = (seconds + SECONDS_IN_HOUR) % SECONDS_IN_DAY;
-    }
-
-    if(button_b_state && !button_a_state) {
-        seconds = (seconds - SECONDS_IN_HOUR + SECONDS_IN_DAY) % SECONDS_IN_DAY;
-    }
-
+    // Add a minute
     if(button_x_state && !button_y_state) {
-        seconds = (seconds + 60) % SECONDS_IN_DAY;
+        dt.minutes = (dt.minutes + 1) % 60;
+        time_needs_updating = true;
+    }
+
+    // Subtract a minute
+    if(button_y_state && !button_x_state) {
+        dt.minutes = (60 + dt.minutes - 1) % 60;
+        time_needs_updating = true;
+    }
+
+    // Add an hour
+    if(button_a_state && !button_b_state) {
+        dt.hour = (dt.hour + 1) % 24;
+        time_needs_updating = true;
+    }
+
+    // Subtract an hour
+    if(button_b_state && !button_a_state) {
+        dt.hour = (24 + dt.hour - 1) % 24;
+        time_needs_updating = true;
     }
 
     // Raw, non-repeatable "combos"
@@ -158,8 +175,11 @@ bool checkButtons(struct repeating_timer *t) {
     }
 
     if (right_combo_pressed) {
+        // Set the seconds to zero
         if (!right_combo_held) {
-            seconds = seconds - (seconds % 60);
+            dt.seconds = 0;
+            time_needs_updating = true;
+
             right_combo_held = true;
         }
     }
@@ -177,29 +197,53 @@ bool checkButtons(struct repeating_timer *t) {
         left_combo_held = false;
     }
 
+    if (time_needs_updating) {
+        ds3231_set_datetime(&dt, &rtc);
+    }
+
     return true;
 }
 
-int main() {
+struct repeating_timer draw_timer;
+struct repeating_timer button_timer;
+
+#define DS3231_I2C_PORT i2c0
+#define DS3231_I2C_SDA_PIN 20
+#define DS3231_I2C_SCL_PIN 21
+
+void setup() {
+	stdio_init_all();
+
+    ds3231_init(DS3231_I2C_PORT, DS3231_I2C_SDA_PIN,
+                DS3231_I2C_SCL_PIN, &rtc);
+
+    // Get the time on startup
+    ds3231_get_datetime(&dt, &rtc);
+
     st7789.set_backlight(75);
     graphics.set_pen(BLACK);
     graphics.clear();
     st7789.update(&graphics);
 
-    struct repeating_timer clock_timer;
-    add_repeating_timer_ms(1000, updateClock, NULL, &clock_timer);
-
-    struct repeating_timer draw_timer;
     add_repeating_timer_ms(100, drawClock, NULL, &draw_timer);
-
-    struct repeating_timer button_timer;
     add_repeating_timer_ms(50, checkButtons, NULL, &button_timer);
 
-    while (keep_running) {
-         sleep_ms(10000);
-    }
+}
 
-    cancel_repeating_timer(&clock_timer);
+void teardown() {
     cancel_repeating_timer(&draw_timer);
     cancel_repeating_timer(&button_timer);
+}
+
+int main() {
+    setup();
+
+
+    while (keep_running) {
+        ds3231_get_datetime(&dt, &rtc);
+
+        sleep_ms(1000);
+    }
+
+    teardown();
 }
